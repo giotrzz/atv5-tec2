@@ -1,0 +1,20 @@
+# Demonstração: encurta janelas e baixa limiares para ver a governança agir em minutos.
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+services:
+  cinebridge-governanca:
+    environment:
+      GOV_INTERVALO_S: "5"
+      GOV_REPUBLICAR_S: "10"
+      GOV_JANELA_RATE: "30s"
+      GOV_LATENCIA_LIMITE_S: "0.0001"     # qualquer recomendação "lenta" aciona a troca
+      GOV_LATENCIA_SUSTENTADA_S: "30"
+      GOV_REVERTER_APOS_S: "120"
+      GOV_CACHE_JANELA: "1m"
+      GOV_CACHE_MIN_ACESSOS: "10"
+      GOV_CACHE_COOLDOWN_S: "30"
+      GOV_CPU_ALTO_PCT: "5"
+      GOV_CPU_ALTO_SUSTENTADO_S: "60"
+      GOV_CPU_BAIXO_PCT: "1"
+      GOV_CPU_BAIXO_SUSTENTADO_S: "90"
+      GOV_VOLUME_INTERVALO_S: "15"
+      GOV_VOLUME_LIMITE_MB: "50"

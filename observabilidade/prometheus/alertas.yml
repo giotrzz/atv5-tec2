@@ -1,0 +1,23 @@
+groups:
+  - name: cinebridge
+    rules:
+      - alert: ServicoForaDoAr
+        expr: up{job=~"cinebridge-.*"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }} não responde ao scrape" }
+      - alert: LatenciaP99Alta
+        expr: histogram_quantile(0.99, sum by (le, servico) (rate(http_request_duration_seconds_bucket{route!~"/metrics|/health"}[5m]))) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "p99 de {{ $labels.servico }} acima de 1s" }
+      - alert: TaxaDeErrosAlta
+        expr: sum by (servico) (rate(http_requests_total{status_code=~"5.."}[5m])) / sum by (servico) (rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Mais de 5% de erros 5xx em {{ $labels.servico }}" }
+      - alert: FilaAcumulando
+        expr: sum(rabbitmq_queue_messages_ready) > 100
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Mais de 100 mensagens prontas aguardando consumo no RabbitMQ" }

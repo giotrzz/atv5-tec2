@@ -1,0 +1,290 @@
+# Cinebridge - ATV5: sistema containerizado + observabilidade + governança autônoma
+# Subir:  docker compose up -d --build      (ou docker-compose up -d --build)
+
+# Rotação de logs do Docker (json-file): evita crescimento ilimitado em disco.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  cinebridge-mq:
+    image: rabbitmq:3-management-alpine
+    container_name: cinebridge-mq
+    env_file: ./env/mq.env
+    ports:
+      - "5672:5672"     # AMQP
+      - "15672:15672"   # interface de gerenciamento
+    volumes:
+      - mq-data:/var/lib/rabbitmq
+      # Habilita o exporter Prometheus oficial (porta 15692, só na rede interna)
+      - ./observabilidade/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks: [cinebridge-net]
+    logging: *logging
+
+  profissionais-db:
+    image: postgres:15-alpine
+    container_name: cinebridge-profissionais-db
+    env_file: ./env/profissionais-db.env
+    ports:
+      - "5433:5432"   # só para inspeção local; remova em produção
+    volumes:
+      - profissionais-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cinebridge -d profissionais"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [cinebridge-net]
+    logging: *logging
+
+  projetos-db:
+    image: postgres:15-alpine
+    container_name: cinebridge-projetos-db
+    env_file: ./env/projetos-db.env
+    ports:
+      - "5434:5432"   # só para inspeção local; remova em produção
+    volumes:
+      - projetos-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cinebridge -d projetos"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [cinebridge-net]
+    logging: *logging
+
+  notificacoes-db:
+    image: postgres:15-alpine
+    container_name: cinebridge-notificacoes-db
+    env_file: ./env/notificacoes-db.env
+    ports:
+      - "5435:5432"   # só para inspeção local; remova em produção
+    volumes:
+      - notificacoes-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cinebridge -d notificacoes"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-profissionais:
+    build: ./services/profissionais
+    container_name: cinebridge-profissionais
+    env_file: ./env/profissionais.env
+    ports:
+      - "3001:3001"
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      profissionais-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-projetos:
+    build: ./services/projetos
+    container_name: cinebridge-projetos
+    env_file: ./env/projetos.env
+    ports:
+      - "3002:3002"
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      projetos-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-notificacoes:
+    build: ./services/notificacoes
+    container_name: cinebridge-notificacoes
+    env_file: ./env/notificacoes.env
+    ports:
+      - "3003:3003"
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      notificacoes-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3003/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-api:
+    build: .
+    container_name: cinebridge-api
+    env_file: ./env/api.env
+    ports:
+      - "3000:3000"
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      cinebridge-profissionais:
+        condition: service_healthy
+      cinebridge-projetos:
+        condition: service_healthy
+      cinebridge-notificacoes:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  # ------------------------------------------------------------------ ATV5: observabilidade
+  cinebridge-prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: cinebridge-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observabilidade/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observabilidade/prometheus/alertas.yml:/etc/prometheus/alertas.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-loki:
+    image: grafana/loki:3.4.2
+    container_name: cinebridge-loki
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./observabilidade/loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki-data:/loki
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  # Coletor de logs: lê os containers pela API do Docker e envia ao Loki.
+  cinebridge-alloy:
+    image: grafana/alloy:v1.7.5
+    container_name: cinebridge-alloy
+    command:
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observabilidade/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - alloy-data:/var/lib/alloy/data
+    depends_on: [cinebridge-loki]
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-jaeger:
+    image: jaegertracing/all-in-one:1.65.0
+    container_name: cinebridge-jaeger
+    user: root   # o volume nomeado do Badger nasce com dono root
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      SPAN_STORAGE_TYPE: badger
+      BADGER_EPHEMERAL: "false"
+      BADGER_DIRECTORY_VALUE: /badger/data
+      BADGER_DIRECTORY_KEY: /badger/key
+      BADGER_SPAN_STORE_TTL: 72h        # compactação/expurgo dos traces antigos
+    ports:
+      - "16686:16686"   # interface do Jaeger
+    volumes:
+      - jaeger-data:/badger
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  cinebridge-grafana:
+    image: grafana/grafana:11.5.2
+    container_name: cinebridge-grafana
+    env_file: ./env/grafana.env
+    ports:
+      - "3005:3000"     # 3000 já é da cinebridge-api
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observabilidade/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observabilidade/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [cinebridge-prometheus, cinebridge-loki, cinebridge-jaeger]
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+  # ------------------------------------------------------------------ ATV5: governança
+  cinebridge-governanca:
+    build: ./services/governanca
+    container_name: cinebridge-governanca
+    env_file: ./env/governanca.env
+    ports:
+      - "3004:3004"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock     # escalonamento horizontal (API do Docker)
+      - loki-data:/dados/loki:ro                      # medição de volume de logs
+      - jaeger-data:/dados/jaeger:ro                  # medição de volume de traces
+      - governanca-data:/dados/governanca             # estado desejado + log de auditoria
+    depends_on:
+      cinebridge-mq:
+        condition: service_healthy
+      cinebridge-prometheus:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3004/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [cinebridge-net]
+    logging: *logging
+
+networks:
+  cinebridge-net:
+    name: cinebridge-net   # nome fixo: a governança cria réplicas nesta rede
+    driver: bridge
+
+volumes:
+  mq-data:
+  profissionais-db-data:
+  projetos-db-data:
+  notificacoes-db-data:
+  prometheus-data:
+  loki-data:
+  alloy-data:
+  jaeger-data:
+  grafana-data:
+  governanca-data:

@@ -1,0 +1,47 @@
+// Grafana Alloy: lê os logs dos containers pela API do Docker (equivale ao driver de logging do Docker,
+// mas sem exigir `docker plugin install` no host) e envia ao Loki. Os logs já são JSON (pino).
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project"]
+  }
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.containers.output
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.json.receiver]
+}
+
+loki.process "json" {
+  // Extrai o nível como label (barato e útil para filtros); o restante permanece no corpo JSON.
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.padrao.receiver]
+}
+
+loki.write "padrao" {
+  endpoint {
+    url = "http://cinebridge-loki:3100/loki/api/v1/push"
+  }
+}
